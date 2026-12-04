@@ -1,0 +1,64 @@
+name: Updater-Release
+
+# Baut ModUpdater.exe, sobald ein Tag "updater-vX.Y.Z" gepusht wird, und veröffentlicht sie
+# als GitHub-Release (als "latest" markiert, damit der Download-Link .../releases/latest/download/ModUpdater.exe stimmt).
+on:
+  push:
+    tags:
+      - 'updater-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: .NET SDK einrichten
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Version aus Tag lesen
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = $tag.Substring('updater-v'.Length)
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Tag '$tag' hat nicht das Format updater-vX.Y.Z" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Bauen (Release)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          dotnet build src/ModUpdater/ModUpdater.csproj -c Release -p:Version=$v -p:AssemblyVersion="$v.0" -p:FileVersion="$v.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Version der EXE prüfen
+        shell: pwsh
+        run: |
+          $exe = Get-Item src/ModUpdater/bin/Release/net48/ModUpdater.exe
+          $fv = $exe.VersionInfo.FileVersion
+          Write-Host "ModUpdater.exe: $($exe.Length) Bytes, FileVersion $fv"
+          if ($fv -ne "${{ steps.ver.outputs.version }}.0") { throw "Falsche FileVersion $fv" }
+
+      - name: Tests (offline)
+        shell: pwsh
+        run: |
+          # Windows PowerShell 5.1 – genau wie lokal getestet
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-tests.ps1 -SkipOnline -SkipSelfUpdate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: GitHub-Release erstellen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = "${{ steps.ver.outputs.version }}"
+          $notes = "ModUpdater $v`n`nDownload: **ModUpdater.exe** unten bei den Assets (oder immer die neueste Version: https://github.com/${{ github.repository }}/releases/latest/download/ModUpdater.exe).`nBereits installierte ModUpdater aktualisieren sich beim nächsten Start automatisch."
+          gh release create $tag src/ModUpdater/bin/Release/net48/ModUpdater.exe --title "ModUpdater $v" --notes $notes --latest --verify-tag

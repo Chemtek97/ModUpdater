@@ -1,0 +1,13 @@
+{
+  "minecraftVersion": "26.3",
+  "loader": "fabric",
+  "mods": [
+    { "id": "chestcatalog",  "name": "Chest Catalog",        "source": "github" },
+    { "id": "colorchanger",  "name": "Color Changer",        "source": "github" },
+    { "id": "guikit",        "name": "GuiKit",               "source": "github" },
+    { "id": "semi",          "name": "SEMI (Chemtek97 fork)", "source": "github" },
+    { "id": "smarttrading",  "name": "Smart Trading",        "source": "github" },
+    { "id": "fabric-api",    "name": "Fabric API",           "source": "modrinth", "project": "fabric-api", "policy": "ifMissingOrOlder" },
+    { "id": "malilib",       "name": "MaLiLib",              "source": "modrinth", "project": "malilib",    "policy": "ifMissingOrOlder" }
+  ]
+}

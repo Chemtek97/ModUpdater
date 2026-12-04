@@ -1,0 +1,13 @@
+# Build-Ausgaben
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+*.swp
+
+# Test-Ausgaben
+tests/work/
+TestResults/

@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>ModUpdater</AssemblyName>
+    <RootNamespace>ModUpdater</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- Wird von der Release-Pipeline per -p:Version=X.Y.Z aus dem Tag überschrieben. -->
+    <Version>1.0.0</Version>
+    <Product>ModUpdater</Product>
+    <Company>Chemtek97</Company>
+    <Copyright>Copyright (c) 2026 Chemtek97</Copyright>
+    <Description>Hält Chemtek97s Minecraft-Mods aktuell</Description>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+
+    <!-- Nur eine einzelne, kleine EXE erzeugen -->
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>false</GenerateBindingRedirectsOutputType>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Nur zum Bauen (auch ohne installiertes .NET-Framework-Targeting-Pack), wird nicht ausgeliefert -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Fallback, falls mods.json online nicht erreichbar ist -->
+    <EmbeddedResource Include="..\..\mods.json" LogicalName="ModUpdater.mods.json" Link="mods.json" />
+  </ItemGroup>
+
+</Project>
