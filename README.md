@@ -1,5 +1,7 @@
 # ModUpdater
 
+<img src="docs/icon-preview.png" alt="ModUpdater-Icon" width="96" align="right">
+
 Der **ModUpdater** hält Chemtek97s Minecraft-Mods (Minecraft **26.3**, **Fabric**) in deinem Mod-Ordner automatisch aktuell.
 Du musst dir keine `.jar`-Dateien mehr schicken lassen: einmal herunterladen, und bei jedem Start holt er die neuesten Versionen.
 

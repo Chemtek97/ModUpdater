@@ -26,7 +26,7 @@ namespace ModUpdater.UI
             MinimumSize = new Size(560, 340);
             ShowInTaskbar = true;
             MinimizeBox = false;
-            Icon = SystemIcons.Application;
+            Icon = AppIcon.Load();
 
             var intro = new Label
             {

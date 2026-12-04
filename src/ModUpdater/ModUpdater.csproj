@@ -8,9 +8,10 @@
     <AssemblyName>ModUpdater</AssemblyName>
     <RootNamespace>ModUpdater</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
 
     <!-- Wird von der Release-Pipeline per -p:Version=X.Y.Z aus dem Tag überschrieben. -->
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>ModUpdater</Product>
     <Company>Chemtek97</Company>
     <Copyright>Copyright (c) 2026 Chemtek97</Copyright>
@@ -42,6 +43,8 @@
   <ItemGroup>
     <!-- Fallback, falls mods.json online nicht erreichbar ist -->
     <EmbeddedResource Include="..\..\mods.json" LogicalName="ModUpdater.mods.json" Link="mods.json" />
+    <!-- Icon zusätzlich als Ressource, damit die Fenster es in allen Größen nutzen (Titelleiste/Taskleiste) -->
+    <EmbeddedResource Include="app.ico" LogicalName="ModUpdater.app.ico" />
   </ItemGroup>
 
 </Project>

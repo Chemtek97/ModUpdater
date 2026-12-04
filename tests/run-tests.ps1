@@ -344,7 +344,7 @@ if (-not $SkipSelfUpdate) {
     )
     $r = Invoke-Updater @("--cli", "--data-dir", $Data, "--mods-dir", $mods, "--mods-json", $OwnModsJson, "--releases-json", $relSu) $suExe
     Check ($r.Out -match "Neue Updater-Version 9\.9\.9 verfügbar") "neue Version erkannt"
-    Check ($r.Out -match "Updater wurde von Version 1\.0\.0 auf 9\.9\.9 aktualisiert") "neue Version gestartet und läuft durch"
+    Check ($r.Out -match "Updater wurde von Version 1.0.1 auf 9\.9\.9 aktualisiert") "neue Version gestartet und läuft durch"
     Start-Sleep -Seconds 2
     Check ((Get-Item $suExe).VersionInfo.FileVersion -eq "9.9.9.0") "ModUpdater.exe hat jetzt Version 9.9.9"
     Check (-not (Test-Path "$suExe.new")) "keine .new-Datei übrig"

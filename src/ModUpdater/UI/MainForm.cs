@@ -44,7 +44,7 @@ namespace ModUpdater.UI
             ClientSize = new Size(720, 460);
             MinimumSize = new Size(520, 340);
             KeyPreview = true;
-            Icon = SystemIcons.Application;
+            Icon = AppIcon.Load();
 
             _folderLabel = new Label
             {
