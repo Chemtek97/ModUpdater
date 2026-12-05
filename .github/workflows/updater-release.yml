@@ -62,3 +62,22 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           $notes = "ModUpdater $v`n`nDownload: **ModUpdater.exe** unten bei den Assets (oder immer die neueste Version: https://github.com/${{ github.repository }}/releases/latest/download/ModUpdater.exe).`nBereits installierte ModUpdater aktualisieren sich beim nächsten Start automatisch."
           gh release create $tag src/ModUpdater/bin/Release/net48/ModUpdater.exe --title "ModUpdater $v" --notes $notes --latest --verify-tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Nur nach erfolgreichem Release: ältere updater-v*-Releases samt Tag löschen (Mod-Releases bleiben unangetastet).
+      # Der Selbst-Update braucht nur das neueste Updater-Release.
+      - name: Ältere Updater-Releases aufräumen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $current = [version]"${{ steps.ver.outputs.version }}"
+          $tags = @(gh release list --repo "${{ github.repository }}" --limit 1000 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($t in $tags) {
+            if ($t -notmatch '^updater-v(\d+\.\d+\.\d+)$') { continue }
+            if ([version]$Matches[1] -ge $current) { continue }
+            Write-Host "Lösche altes Updater-Release $t (inkl. Tag)"
+            gh release delete $t --repo "${{ github.repository }}" --cleanup-tag --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
