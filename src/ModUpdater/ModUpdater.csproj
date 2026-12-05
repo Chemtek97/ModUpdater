@@ -11,7 +11,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
 
     <!-- Wird von der Release-Pipeline per -p:Version=X.Y.Z aus dem Tag überschrieben. -->
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Product>ModUpdater</Product>
     <Company>Chemtek97</Company>
     <Copyright>Copyright (c) 2026 Chemtek97</Copyright>

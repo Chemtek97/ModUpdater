@@ -21,6 +21,7 @@ namespace ModUpdater
         public string GitHubApi;
         public string ModrinthApi;
         public string DataDir;
+        public string MinecraftVersion;
 
         // ---- intern (Neustart nach Selbst-Update)
         public string UpdatedFrom;
@@ -44,7 +45,8 @@ namespace ModUpdater
             "  --releases-json <Datei|URL>  GitHub-Releases-Liste von hier statt aus der GitHub-API\n" +
             "  --github-api <URL>           andere GitHub-API-Basis-URL\n" +
             "  --modrinth-api <URL>         andere Modrinth-API-Basis-URL\n" +
-            "  --data-dir <Ordner>          config.json/log.txt hier statt in %APPDATA%\\ModUpdater\n";
+            "  --data-dir <Ordner>          config.json/log.txt hier statt in %APPDATA%\\ModUpdater\n" +
+            "  --mc <Version>               Minecraft-Version fest vorgeben (keine Erkennung, nichts speichern)\n";
 
         public static Options Parse(string[] args)
         {
@@ -78,6 +80,7 @@ namespace ModUpdater
                     case "--github-api": o.GitHubApi = Value(); o.PassThroughArgs.Add(a); o.PassThroughArgs.Add(o.GitHubApi); break;
                     case "--modrinth-api": o.ModrinthApi = Value(); o.PassThroughArgs.Add(a); o.PassThroughArgs.Add(o.ModrinthApi); break;
                     case "--data-dir": o.DataDir = Value(); o.PassThroughArgs.Add(a); o.PassThroughArgs.Add(o.DataDir); break;
+                    case "--mc": o.MinecraftVersion = Value(); o.PassThroughArgs.Add(a); o.PassThroughArgs.Add(o.MinecraftVersion); break;
                     case "--updated-from": o.UpdatedFrom = Value(); break;
                     default: throw new ArgumentException("Unbekannte Option: " + a);
                 }

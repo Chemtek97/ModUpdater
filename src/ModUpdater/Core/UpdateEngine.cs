@@ -22,6 +22,8 @@ namespace ModUpdater.Core
         public string[] RestartArgs = new string[0];
         /// <summary>Gesetzt, wenn dieser Prozess gerade per Selbst-Update gestartet wurde.</summary>
         public string UpdatedFrom;
+        /// <summary>Nur für Tests (--mc): Minecraft-Version fest vorgeben (keine Erkennung, nichts speichern).</summary>
+        public string MinecraftVersionOverride;
     }
 
     public sealed class UpdateResult
@@ -41,14 +43,26 @@ namespace ModUpdater.Core
     public sealed class UpdateEngine
     {
         private const string LockedMessage = "Datei ist gesperrt (läuft Minecraft noch?). Bitte Minecraft schließen und erneut starten.";
+        private const string CompatFixHint = "(bitte im Launcher aktualisieren)";
+        /// <summary>Höchstens so viele Modrinth-Versionen werden für die Kompatibilitätsprüfung heruntergeladen.</summary>
+        private const int MaxModrinthCandidates = 8;
 
         private readonly UpdateSettings _s;
         private readonly Logger _log;
         private string _dir;
+        private string _mc;
         private List<string> _allIds = new List<string>();
+        /// <summary>Aktueller (bzw. im Testlauf simulierter) Inhalt des Mod-Ordners, nach Mod-ID.</summary>
+        private Dictionary<string, List<InstalledJar>> _installed = new Dictionary<string, List<InstalledJar>>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Fortschritt (erledigt, gesamt).</summary>
         public event Action<int, int> Progress;
+
+        /// <summary>Die in diesem Lauf benutzte Minecraft-Version (null, wenn der Lauf vorher abbrach).</summary>
+        public string MinecraftVersion => _mc;
+
+        /// <summary>Minecraft-Versionen, für die eigene Mods veröffentlicht sind (aus den Release-Tags).</summary>
+        public List<string> KnownMinecraftVersions { get; private set; } = new List<string>();
 
         public UpdateEngine(UpdateSettings settings, Logger log)
         {
@@ -87,8 +101,9 @@ namespace ModUpdater.Core
             {
                 try
                 {
-                    releases = LoadReleases();
+                    releases = LoadReleases(_s);
                     _log.Detail(releases.Count + " Releases geladen.");
+                    KnownMinecraftVersions = McVersionsOfReleases(releases);
                 }
                 catch (FriendlyException ex)
                 {
@@ -116,10 +131,9 @@ namespace ModUpdater.Core
                 }
             }
 
-            Dictionary<string, List<InstalledJar>> installed;
             try
             {
-                installed = JarInspector.ScanFolder(_dir, _log);
+                _installed = JarInspector.ScanFolder(_dir, _log);
             }
             catch (Exception ex)
             {
@@ -127,8 +141,12 @@ namespace ModUpdater.Core
                 return Finish(res);
             }
 
+            ResolveMinecraftVersion(manifest);
+
+            // Bibliotheken von Modrinth (Fabric API, MaLiLib) zuerst: neue eigene Mods setzen oft eine neuere Fabric API voraus
+            var ordered = manifest.Mods.Where(m => m.Source == "modrinth").Concat(manifest.Mods.Where(m => m.Source != "modrinth")).ToList();
             int total = manifest.Mods.Count, done = 0;
-            foreach (var mod in manifest.Mods)
+            foreach (var mod in ordered)
             {
                 Report(done, total);
                 if (ct.IsCancellationRequested)
@@ -138,7 +156,7 @@ namespace ModUpdater.Core
                     break;
                 }
 
-                var jars = installed.TryGetValue(mod.Id, out var l) ? l : new List<InstalledJar>();
+                var jars = _installed.TryGetValue(mod.Id, out var l) ? new List<InstalledJar>(l) : new List<InstalledJar>();
                 try
                 {
                     switch (mod.Source)
@@ -172,8 +190,130 @@ namespace ModUpdater.Core
                 }
                 done++;
             }
+            if (!res.Cancelled)
+            {
+                try { CheckInstalledState(manifest); }
+                catch (Exception ex) { _log.Detail("Kompatibilitätsprüfung des Ordners fehlgeschlagen: " + ex); }
+            }
             Report(total, total);
             return Finish(res);
+        }
+
+        // ------------------------------------------------------------------ Minecraft-Version
+
+        private void ResolveMinecraftVersion(ModManifest manifest)
+        {
+            McDetection det = null;
+            if (string.IsNullOrWhiteSpace(_s.MinecraftVersionOverride))
+            {
+                try { det = McVersionDetector.Detect(_dir, AllInfos()); }
+                catch (Exception ex) { _log.Detail("Minecraft-Version konnte nicht erkannt werden: " + ex.Message); }
+            }
+            var cfg = AppConfig.Load();
+            bool applies = cfg != null && cfg.IsFor(_dir);
+            var r = McVersionDetector.Resolve(_s.MinecraftVersionOverride, det, cfg?.MinecraftVersion, cfg?.DetectedMinecraftVersion,
+                                              manifest.MinecraftVersion, applies);
+            _mc = r.Version;
+            if (det != null) _log.Detail("Erkannte Minecraft-Version: " + det.Version + " (" + det.Source + (det.Confident ? "" : ", unsicher") + ")");
+            if (r.ChangedFrom != null)
+                _log.Info("Die Instanz wurde offenbar auf Minecraft " + _mc + " umgestellt (bisher eingestellt: " + r.ChangedFrom + ").");
+            _log.Info("Minecraft-Version: " + _mc + " (" + r.Source + ")");
+
+            if (r.ShouldSave && applies && !_s.DryRun)
+            {
+                try
+                {
+                    cfg.MinecraftVersion = r.SaveVersion;
+                    cfg.DetectedMinecraftVersion = r.SaveDetected;
+                    cfg.Save();
+                    _log.Detail("Minecraft-Version in config.json gespeichert: " + r.SaveVersion);
+                }
+                catch (Exception ex) { _log.Detail("config.json konnte nicht gespeichert werden: " + ex.Message); }
+            }
+        }
+
+        /// <summary>Minecraft-Version aus einem Tag "&lt;modid&gt;-&lt;version&gt;_&lt;mc&gt;" (Text nach dem letzten "_"), sonst null.</summary>
+        public static string McOfTag(string tag, string modId)
+        {
+            if (tag == null || modId == null || tag.Length <= modId.Length + 1) return null;
+            string rest = tag.Substring(modId.Length + 1);
+            int us = rest.LastIndexOf('_');
+            if (us <= 0 || us == rest.Length - 1) return null;
+            return rest.Substring(us + 1);
+        }
+
+        public static List<string> McVersionsOfReleases(IEnumerable<GhRelease> releases)
+        {
+            var set = new List<string>();
+            foreach (var r in releases)
+            {
+                if (r.Draft || r.Prerelease || r.Tag == null || r.Tag.StartsWith(AppInfo.UpdaterTagPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                int us = r.Tag.LastIndexOf('_');
+                if (us <= 0 || us == r.Tag.Length - 1) continue;
+                string mc = r.Tag.Substring(us + 1);
+                if (McVersionDetector.LooksLikeMcVersion(mc) && !set.Contains(mc, StringComparer.OrdinalIgnoreCase)) set.Add(mc);
+            }
+            set.Sort((a, b) => -(FabricVersion.Compare(a, b) ?? string.CompareOrdinal(a, b)));
+            return set;
+        }
+
+        // ------------------------------------------------------------------ Kompatibilität
+
+        private List<FabricModInfo> AllInfos()
+        {
+            return _installed.Values.SelectMany(l => l).Select(j => j.Info).Where(i => i != null).ToList();
+        }
+
+        /// <summary>Prüft ein heruntergeladenes Jar gegen alle Jars, die danach im Ordner liegen würden.</summary>
+        private CompatReport CheckCandidate(ModEntry mod, FabricModInfo candidate, out string description)
+        {
+            var others = _installed.Where(kv => !string.Equals(kv.Key, mod.Id, StringComparison.OrdinalIgnoreCase))
+                                   .SelectMany(kv => kv.Value).Select(j => j.Info).Where(i => i != null).ToList();
+            var report = CompatChecker.CheckCandidate(others, candidate, _mc);
+            foreach (var h in report.Hints) _log.Detail(mod.DisplayName + " " + candidate.Version + ": " + h);
+            foreach (var p in report.Problems) _log.Detail(mod.DisplayName + " " + candidate.Version + ": Konflikt – " + p);
+            int self = others.Count;
+            description = report.Problems.Count > 0 ? CompatChecker.Describe(report.Problems, g => g == self) : null;
+            return report;
+        }
+
+        /// <summary>Merkt sich den neuen Inhalt des Ordners für die weiteren Prüfungen (auch im Testlauf).</summary>
+        private void RecordInstalled(ModEntry mod, FabricModInfo info, string path, string fileName)
+        {
+            _installed[mod.Id] = new List<InstalledJar>
+            {
+                new InstalledJar { Path = path, FileName = fileName, ModId = info.Id, Version = info.Version, Info = info }
+            };
+        }
+
+        /// <summary>Meldet, wenn die Mods aus mods.json schon jetzt nicht zu den übrigen Mods passen (z. B. von Hand aktualisiert).</summary>
+        private void CheckInstalledState(ModManifest manifest)
+        {
+            var managed = new HashSet<string>(manifest.Mods.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
+            var jars = _installed.Values.SelectMany(l => l).Where(j => j.Info != null).ToList();
+            var infos = jars.Select(j => j.Info).ToList();
+            Func<int, bool> isManaged = g => g >= 0 && managed.Contains(jars[g].ModId);
+            var report = CompatChecker.Evaluate(infos, isManaged, _mc);
+            foreach (var h in report.Hints) _log.Detail("Ordner-Prüfung: " + h);
+
+            var byMod = new Dictionary<int, List<CompatProblem>>();
+            foreach (var p in report.Problems)
+            {
+                int g = isManaged(p.SourceGroup) ? p.SourceGroup : p.Targets.Where(t => isManaged(t.Group)).Select(t => t.Group).DefaultIfEmpty(-1).First();
+                if (g < 0) continue;
+                if (!byMod.TryGetValue(g, out var list)) byMod[g] = list = new List<CompatProblem>();
+                list.Add(p);
+                _log.Detail("Ordner-Prüfung: Konflikt – " + p);
+            }
+            foreach (var kv in byMod.OrderBy(k => k.Key))
+            {
+                var jar = jars[kv.Key];
+                var entry = manifest.Mods.FirstOrDefault(m => string.Equals(m.Id, jar.ModId, StringComparison.OrdinalIgnoreCase));
+                string name = entry?.DisplayName ?? jar.Info.DisplayName;
+                int g = kv.Key;
+                _log.Warn(name + " " + jar.Version + " passt nicht zu den installierten Mods – " +
+                          CompatChecker.Describe(kv.Value, x => x == g) + ". Minecraft startet so vermutlich nicht " + CompatFixHint + ".");
+            }
         }
 
         private UpdateResult Finish(UpdateResult res)
@@ -229,19 +369,20 @@ namespace ModUpdater.Core
             }
         }
 
-        private List<GhRelease> LoadReleases()
+        /// <summary>Lädt die Releases dieses Repos (eigene Mods + Updater). Wird auch von der Ordnerauswahl benutzt.</summary>
+        public static List<GhRelease> LoadReleases(UpdateSettings s)
         {
             try
             {
-                if (!string.IsNullOrEmpty(_s.ReleasesJsonSource))
-                    return GhRelease.ParseList(Http.GetText(_s.ReleasesJsonSource, "Releases-Datei").Body);
+                if (!string.IsNullOrEmpty(s.ReleasesJsonSource))
+                    return GhRelease.ParseList(Http.GetText(s.ReleasesJsonSource, "Releases-Datei").Body);
 
                 var headers = new Dictionary<string, string>
                 {
                     { "Accept", "application/vnd.github+json" },
                     { "X-GitHub-Api-Version", "2022-11-28" }
                 };
-                string url = _s.GitHubApi.TrimEnd('/') + "/repos/" + AppInfo.Repo + "/releases?per_page=100";
+                string url = s.GitHubApi.TrimEnd('/') + "/repos/" + AppInfo.Repo + "/releases?per_page=100";
                 var all = new List<GhRelease>();
                 for (int page = 0; page < 20 && url != null; page++)
                 {
@@ -280,13 +421,23 @@ namespace ModUpdater.Core
             return best;
         }
 
-        public GhRelease FindLatestModRelease(string modId, IEnumerable<GhRelease> releases)
+        /// <summary>
+        /// Neuestes Release der Mod für die angegebene Minecraft-Version (Tag "&lt;modid&gt;-&lt;version&gt;_&lt;mc&gt;").
+        /// Tags ohne "_&lt;mc&gt;" sind Altlasten und werden ignoriert.
+        /// </summary>
+        public GhRelease FindLatestModRelease(string modId, IEnumerable<GhRelease> releases, string minecraftVersion)
         {
-            return releases
-                .Where(r => !r.Draft && !r.Prerelease && r.Tag.Length > modId.Length + 1 &&
-                            string.Equals(OwnerOfTag(r.Tag), modId, StringComparison.OrdinalIgnoreCase))
+            return ModReleases(modId, releases)
+                .Where(r => string.Equals(McOfTag(r.Tag, modId), minecraftVersion, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(r => r.PublishedAt ?? DateTime.MinValue)
                 .FirstOrDefault();
+        }
+
+        private IEnumerable<GhRelease> ModReleases(string modId, IEnumerable<GhRelease> releases)
+        {
+            return releases.Where(r => !r.Draft && !r.Prerelease && r.Tag.Length > modId.Length + 1 &&
+                                       string.Equals(OwnerOfTag(r.Tag), modId, StringComparison.OrdinalIgnoreCase) &&
+                                       McOfTag(r.Tag, modId) != null);
         }
 
         private static GhAsset PickJar(List<GhAsset> assets)
@@ -295,6 +446,13 @@ namespace ModUpdater.Core
             return jars.FirstOrDefault(a => !a.Name.EndsWith("-sources.jar", StringComparison.OrdinalIgnoreCase) &&
                                             !a.Name.EndsWith("-dev.jar", StringComparison.OrdinalIgnoreCase))
                    ?? jars.FirstOrDefault();
+        }
+
+        private string NewTempFile(string fileName)
+        {
+            return _s.DryRun
+                ? Path.Combine(Path.GetTempPath(), "ModUpdater-" + Guid.NewGuid().ToString("N") + ".jar.download")
+                : Path.Combine(_dir, fileName + ".download");
         }
 
         private void ProcessGitHub(ModEntry mod, List<InstalledJar> jars, List<GhRelease> releases, CancellationToken ct, UpdateResult res)
@@ -306,10 +464,15 @@ namespace ModUpdater.Core
                 return;
             }
 
-            var rel = FindLatestModRelease(mod.Id, releases);
-            if (rel == null)
+            if (!ModReleases(mod.Id, releases).Any())
             {
                 _log.Info(name + ": noch keine Version veröffentlicht" + InstalledSuffix(jars));
+                return;
+            }
+            var rel = FindLatestModRelease(mod.Id, releases, _mc);
+            if (rel == null)
+            {
+                _log.Info(name + ": keine Version für Minecraft " + _mc + " veröffentlicht" + InstalledSuffix(jars));
                 return;
             }
 
@@ -341,30 +504,42 @@ namespace ModUpdater.Core
                 }
                 foreach (var d in dupes) EnsureNotLocked(d.Path);
                 foreach (var d in dupes) DeleteJar(d.Path);
+                _installed[mod.Id] = new List<InstalledJar> { current };
                 _log.Success(name + ": aktuell (" + tagVersion + "), doppelte Datei(en) entfernt: " + names);
                 res.UpToDate++;
                 return;
             }
 
             string from = jars.Count > 0 ? DescribeVersions(jars) : null;
-            if (_s.DryRun)
-            {
-                _log.Info(from != null
-                    ? name + ": würde aktualisiert werden von " + from + " auf " + tagVersion
-                    : name + ": würde installiert werden (" + tagVersion + ")");
-                return;
-            }
-
-            string temp = Path.Combine(_dir, fileName + ".download");
+            // Auch im Testlauf herunterladen (in den Temp-Ordner), damit die Kompatibilität geprüft werden kann
+            string temp = NewTempFile(fileName);
             try
             {
                 TryDelete(temp);
                 Http.Download(asset.Url, temp, "GitHub", ct);
                 VerifySize(temp, asset.Size);
                 VerifyDigest(temp, asset.Digest);
-                ReadDownloadedJar(temp, mod.Id);
-                ReplaceJars(jars, temp, fileName);
+                var info = ReadDownloadedJar(temp, mod.Id);
+
+                var report = CheckCandidate(mod, info, out var why);
+                if (report.Problems.Count > 0)
+                {
+                    _log.Warn(name + ": " + (from != null ? "Update auf " : "Installation von ") + tagVersion + " übersprungen – " + why + " " + CompatFixHint);
+                    return;
+                }
+
+                if (_s.DryRun)
+                {
+                    _log.Info(from != null
+                        ? name + ": würde aktualisiert werden von " + from + " auf " + tagVersion
+                        : name + ": würde installiert werden (" + tagVersion + ")");
+                    RecordInstalled(mod, info, null, fileName);
+                    return;
+                }
+
+                string finalPath = ReplaceJars(jars, temp, fileName);
                 temp = null;
+                RecordInstalled(mod, info, finalPath, fileName);
             }
             finally
             {
@@ -403,7 +578,7 @@ namespace ModUpdater.Core
         {
             string url = _s.ModrinthApi.TrimEnd('/') + "/project/" + Uri.EscapeDataString(mod.Project) + "/version" +
                          "?loaders=" + Uri.EscapeDataString("[\"" + manifest.Loader + "\"]") +
-                         "&game_versions=" + Uri.EscapeDataString("[\"" + manifest.MinecraftVersion + "\"]");
+                         "&game_versions=" + Uri.EscapeDataString("[\"" + _mc + "\"]");
             string body = Http.GetText(url, "Modrinth").Body;
             List<object> arr;
             try { arr = Json.Arr(Json.Parse(body)); }
@@ -441,58 +616,48 @@ namespace ModUpdater.Core
             return list;
         }
 
-        private static MrVersion PickModrinthVersion(List<MrVersion> versions)
+        /// <summary>
+        /// Kandidaten, neueste zuerst: nur Versionen vom Typ release (gibt es keine: beta, dann alpha) –
+        /// wie bisher wird nie eine Beta genommen, wenn es Releases gibt.
+        /// </summary>
+        private static List<MrVersion> ModrinthCandidates(List<MrVersion> versions)
         {
             foreach (var type in new[] { "release", "beta", "alpha" })
             {
-                var v = versions.Where(x => x.Type == type).OrderByDescending(x => x.Date).FirstOrDefault();
-                if (v != null) return v;
+                var l = versions.Where(x => x.Type == type).OrderByDescending(x => x.Date).ToList();
+                if (l.Count > 0) return l;
             }
-            return versions.OrderByDescending(x => x.Date).FirstOrDefault();
+            return versions.OrderByDescending(x => x.Date).ToList();
+        }
+
+        private static MrFile PickModrinthFile(MrVersion v)
+        {
+            return v.Files.FirstOrDefault(f => f.Primary && IsJar(f.FileName)) ?? v.Files.FirstOrDefault(f => IsJar(f.FileName));
         }
 
         private void ProcessModrinth(ModEntry mod, List<InstalledJar> jars, ModManifest manifest, CancellationToken ct, UpdateResult res)
         {
             string name = mod.DisplayName;
             var versions = LoadModrinthVersions(mod, manifest);
-            var ver = PickModrinthVersion(versions);
+            var candidates = ModrinthCandidates(versions);
+            var ver = candidates.FirstOrDefault();
             if (ver == null)
             {
-                _log.Warn(name + ": keine Version für Minecraft " + manifest.MinecraftVersion + " (" + manifest.Loader + ") auf Modrinth gefunden" + InstalledSuffix(jars));
+                _log.Warn(name + ": keine Version für Minecraft " + _mc + " (" + manifest.Loader + ") auf Modrinth gefunden" + InstalledSuffix(jars));
                 return;
             }
-            var file = ver.Files.FirstOrDefault(f => f.Primary && IsJar(f.FileName)) ?? ver.Files.FirstOrDefault(f => IsJar(f.FileName));
+            var file = PickModrinthFile(ver);
             if (file == null || string.IsNullOrEmpty(file.Url))
             {
                 _log.Warn(name + ": Modrinth-Version " + ver.Number + " enthält keine .jar-Datei.");
                 return;
             }
-            string fileName = SafeJarName(file.FileName, mod.Id, ver.Number);
-            _log.Detail(name + ": Modrinth-Kandidat " + ver.Number + " (" + ver.Type + ", " + ver.Date.ToString("u") + "), Datei " + fileName);
+            _log.Detail(name + ": Modrinth-Kandidat " + ver.Number + " (" + ver.Type + ", " + ver.Date.ToString("u") + "), Datei " + file.FileName);
 
-            // ---- nicht installiert -> installieren
+            // ---- nicht installiert -> neueste passende Version installieren
             if (jars.Count == 0)
             {
-                if (_s.DryRun)
-                {
-                    _log.Info(name + ": würde installiert werden (" + ver.Number + ")");
-                    return;
-                }
-                string temp = Path.Combine(_dir, fileName + ".download");
-                try
-                {
-                    TryDelete(temp);
-                    DownloadModrinthFile(file, temp, ct);
-                    var info = ReadDownloadedJar(temp, mod.Id);
-                    ReplaceJars(jars, temp, fileName);
-                    temp = null;
-                    _log.Success(name + ": installiert (" + (info.Version ?? ver.Number) + ")");
-                    res.Installed++;
-                }
-                finally
-                {
-                    if (temp != null) TryDelete(temp);
-                }
+                TryModrinthCandidates(mod, jars, candidates, null, ct, res);
                 return;
             }
 
@@ -531,50 +696,130 @@ namespace ModUpdater.Core
                     return;
                 }
 
-                // Laut Modrinth-Versionsnummer älter (oder nicht vergleichbar): Datei laden und die echte Version
-                // aus fabric.mod.json vergleichen.
-                string tmp = _s.DryRun
-                    ? Path.Combine(Path.GetTempPath(), "ModUpdater-" + Guid.NewGuid().ToString("N") + ".jar.download")
-                    : Path.Combine(_dir, fileName + ".download");
+                if (TryModrinthCandidates(mod, jars, candidates, best, ct, res))
+                    dupHint = null; // alle alten Dateien wurden ersetzt
+            }
+            finally
+            {
+                if (dupHint != null) _log.Warn(dupHint);
+            }
+        }
+
+        /// <summary>
+        /// Geht die Modrinth-Versionen von der neuesten abwärts durch und nimmt die erste, die zu den installierten Mods
+        /// passt (und neuer als die installierte ist). Gibt true zurück, wenn die Dateien ersetzt wurden.
+        /// </summary>
+        private bool TryModrinthCandidates(ModEntry mod, List<InstalledJar> jars, List<MrVersion> candidates, InstalledJar best,
+                                           CancellationToken ct, UpdateResult res)
+        {
+            string name = mod.DisplayName;
+            string blockedVersion = null, blockedWhy = null;
+            int downloads = 0;
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var cand = candidates[i];
+                var file = PickModrinthFile(cand);
+                if (file == null || string.IsNullOrEmpty(file.Url)) continue;
+
+                if (i > 0 && best != null)
+                {
+                    // Ältere Kandidaten nur, solange sie neuer als die installierte Version sind
+                    int? c = VersionUtil.Compare(best.Version, cand.Number);
+                    if (c.HasValue && c.Value >= 0) break;
+                    if (!string.IsNullOrEmpty(file.Sha1) && jars.Any(j => SafeHash(j.Path, "sha1") == file.Sha1.ToLowerInvariant())) break;
+                }
+                if (downloads >= MaxModrinthCandidates)
+                {
+                    _log.Detail(name + ": weitere ältere Versionen werden nicht mehr geprüft.");
+                    break;
+                }
+                downloads++;
+
+                string fileName = SafeJarName(file.FileName, mod.Id, cand.Number);
+                string tmp = NewTempFile(fileName);
                 try
                 {
                     TryDelete(tmp);
                     DownloadModrinthFile(file, tmp, ct);
                     var info = ReadDownloadedJar(tmp, mod.Id);
-                    int? cmp2 = VersionUtil.Compare(best.Version, info.Version);
-                    if (!cmp2.HasValue)
+
+                    if (best != null)
                     {
-                        _log.Warn(name + ": Versionen nicht vergleichbar (installiert " + best.Version + ", verfügbar " + info.Version + ") – bleibt unverändert.");
-                        return;
+                        // Laut Modrinth-Versionsnummer älter (oder nicht vergleichbar): echte Version aus fabric.mod.json vergleichen
+                        int? cmp2 = VersionUtil.Compare(best.Version, info.Version);
+                        if (!cmp2.HasValue)
+                        {
+                            if (i == 0)
+                            {
+                                _log.Warn(name + ": Versionen nicht vergleichbar (installiert " + best.Version + ", verfügbar " + info.Version + ") – bleibt unverändert.");
+                                return false;
+                            }
+                            break;
+                        }
+                        if (cmp2.Value >= 0)
+                        {
+                            if (i > 0) break;
+                            if (cmp2.Value == 0) _log.Info(name + ": aktuell (" + best.Version + ")");
+                            else _log.Info(name + ": installierte Version " + best.Version + " ist neuer als " + info.Version + " – bleibt unverändert");
+                            res.UpToDate++;
+                            return false;
+                        }
                     }
-                    if (cmp2.Value >= 0)
+
+                    var report = CheckCandidate(mod, info, out var why);
+                    if (report.Problems.Count > 0)
                     {
-                        if (cmp2.Value == 0) _log.Info(name + ": aktuell (" + best.Version + ")");
-                        else _log.Info(name + ": installierte Version " + best.Version + " ist neuer als " + info.Version + " – bleibt unverändert");
-                        res.UpToDate++;
-                        return;
+                        if (blockedVersion == null)
+                        {
+                            blockedVersion = info.Version ?? cand.Number;
+                            blockedWhy = why;
+                        }
+                        continue;
                     }
-                    string from = DescribeVersions(jars);
+
+                    string from = jars.Count > 0 ? DescribeVersions(jars) : null;
+                    string newVersion = info.Version ?? cand.Number;
+                    bool replaced = false;
                     if (_s.DryRun)
                     {
-                        _log.Info(name + ": würde aktualisiert werden von " + from + " auf " + info.Version);
-                        return;
+                        _log.Info(from != null
+                            ? name + ": würde aktualisiert werden von " + from + " auf " + newVersion
+                            : name + ": würde installiert werden (" + newVersion + ")");
+                        RecordInstalled(mod, info, null, fileName);
                     }
-                    ReplaceJars(jars, tmp, fileName);
-                    tmp = null;
-                    dupHint = null; // alle alten Dateien wurden ersetzt
-                    _log.Success(name + ": aktualisiert von " + from + " auf " + info.Version);
-                    res.Updated++;
+                    else
+                    {
+                        string finalPath = ReplaceJars(jars, tmp, fileName);
+                        tmp = null;
+                        replaced = true;
+                        RecordInstalled(mod, info, finalPath, fileName);
+                        if (from != null)
+                        {
+                            _log.Success(name + ": aktualisiert von " + from + " auf " + newVersion);
+                            res.Updated++;
+                        }
+                        else
+                        {
+                            _log.Success(name + ": installiert (" + newVersion + ")");
+                            res.Installed++;
+                        }
+                    }
+                    if (blockedVersion != null)
+                        _log.Info(name + ": die neuere Version " + blockedVersion + " passt noch nicht zu den installierten Mods – " + blockedWhy + " " + CompatFixHint);
+                    return replaced;
                 }
                 finally
                 {
                     if (tmp != null) TryDelete(tmp);
                 }
             }
-            finally
-            {
-                if (dupHint != null) _log.Warn(dupHint);
-            }
+
+            if (blockedVersion != null)
+                _log.Warn(name + ": " + (best != null ? "Update auf " : "Installation von ") + blockedVersion + " übersprungen – " + blockedWhy + " " + CompatFixHint);
+            else if (best == null)
+                _log.Warn(name + ": keine installierbare Version auf Modrinth gefunden.");
+            return false;
         }
 
         private void DownloadModrinthFile(MrFile file, string target, CancellationToken ct)
@@ -654,7 +899,7 @@ namespace ModUpdater.Core
                 throw new FriendlyException("Download beschädigt (Prüfsumme stimmt nicht). Bitte erneut versuchen.");
         }
 
-        private static FabricModInfo ReadDownloadedJar(string file, string expectedId)
+        private FabricModInfo ReadDownloadedJar(string file, string expectedId)
         {
             FabricModInfo info;
             try { info = JarInspector.Read(file); }
@@ -701,7 +946,7 @@ namespace ModUpdater.Core
         /// Ersetzt alle Jars der Mod durch die heruntergeladene Datei. Die alten Dateien werden erst beiseite
         /// geschoben und bei einem Fehler zurückgeholt, sodass nie ein halber Zustand übrig bleibt.
         /// </summary>
-        private void ReplaceJars(List<InstalledJar> oldJars, string tempFile, string finalName)
+        private string ReplaceJars(List<InstalledJar> oldJars, string tempFile, string finalName)
         {
             string finalPath = Path.Combine(_dir, finalName);
             bool finalIsOld = oldJars.Any(j => string.Equals(Path.GetFullPath(j.Path), Path.GetFullPath(finalPath), StringComparison.OrdinalIgnoreCase));
@@ -740,6 +985,7 @@ namespace ModUpdater.Core
                 try { File.Delete(kv.Value); }
                 catch (Exception ex) { _log.Detail("Alte Datei konnte nicht gelöscht werden: " + kv.Value + " (" + ex.Message + ")"); }
             }
+            return finalPath;
         }
 
         private void CleanupTempFiles()

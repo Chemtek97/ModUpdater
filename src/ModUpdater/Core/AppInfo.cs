@@ -56,10 +56,14 @@ namespace ModUpdater.Core
         }
     }
 
-    /// <summary>config.json: {"modsPath": "..."}</summary>
+    /// <summary>config.json: {"modsPath": "...", "minecraftVersion": "26.3", "detectedMinecraftVersion": "26.3"}</summary>
     public sealed class AppConfig
     {
         public string ModsPath { get; set; }
+        /// <summary>Benutzte Minecraft-Version (erkannt oder vom Benutzer korrigiert). Fehlt in alten Dateien.</summary>
+        public string MinecraftVersion { get; set; }
+        /// <summary>Was die automatische Erkennung beim Speichern ergab – um eine spätere Umstellung der Instanz zu bemerken.</summary>
+        public string DetectedMinecraftVersion { get; set; }
 
         public static AppConfig Load()
         {
@@ -68,7 +72,12 @@ namespace ModUpdater.Core
                 if (!File.Exists(AppPaths.ConfigFile)) return null;
                 var d = Json.Obj(Json.Parse(File.ReadAllText(AppPaths.ConfigFile)));
                 if (d == null) return null;
-                return new AppConfig { ModsPath = Json.Str(d, "modsPath") };
+                return new AppConfig
+                {
+                    ModsPath = Json.Str(d, "modsPath"),
+                    MinecraftVersion = Json.Str(d, "minecraftVersion"),
+                    DetectedMinecraftVersion = Json.Str(d, "detectedMinecraftVersion")
+                };
             }
             catch
             {
@@ -76,10 +85,24 @@ namespace ModUpdater.Core
             }
         }
 
+        /// <summary>true, wenn diese Einstellung zum angegebenen Mod-Ordner gehört.</summary>
+        public bool IsFor(string modsDir)
+        {
+            if (string.IsNullOrEmpty(ModsPath) || string.IsNullOrEmpty(modsDir)) return false;
+            try
+            {
+                return string.Equals(Path.GetFullPath(ModsPath).TrimEnd('\\', '/'), Path.GetFullPath(modsDir).TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
         public void Save()
         {
             Directory.CreateDirectory(AppPaths.DataDir);
             var d = new Dictionary<string, object> { { "modsPath", ModsPath } };
+            if (!string.IsNullOrEmpty(MinecraftVersion)) d["minecraftVersion"] = MinecraftVersion;
+            if (!string.IsNullOrEmpty(DetectedMinecraftVersion)) d["detectedMinecraftVersion"] = DetectedMinecraftVersion;
             var tmp = AppPaths.ConfigFile + ".tmp";
             File.WriteAllText(tmp, Json.Serialize(d));
             if (File.Exists(AppPaths.ConfigFile)) File.Delete(AppPaths.ConfigFile);
