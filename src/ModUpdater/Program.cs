@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Threading;
@@ -68,12 +69,20 @@ namespace ModUpdater
                 SelfUpdate = !o.NoSelfUpdate,
                 RestartArgs = o.PassThroughArgs.ToArray(),
                 UpdatedFrom = o.UpdatedFrom,
-                ReleasesJsonSource = o.ReleasesJson
+                ReleasesJsonSource = o.ReleasesJson,
+                MinecraftVersionOverride = o.MinecraftVersion
             };
             if (!string.IsNullOrEmpty(o.ModsJson)) s.ModsJsonSource = o.ModsJson;
             if (!string.IsNullOrEmpty(o.GitHubApi)) s.GitHubApi = o.GitHubApi;
             if (!string.IsNullOrEmpty(o.ModrinthApi)) s.ModrinthApi = o.ModrinthApi;
             return s;
+        }
+
+        /// <summary>Minecraft-Versionen, für die eigene Mods veröffentlicht sind (für die Auswahlliste; Fehler -> leer).</summary>
+        public static List<string> LoadKnownMcVersions(Options opts)
+        {
+            try { return UpdateEngine.McVersionsOfReleases(UpdateEngine.LoadReleases(BuildSettings(opts, null))); }
+            catch { return new List<string>(); }
         }
 
         private static int RunGui(Options opts)
@@ -87,16 +96,21 @@ namespace ModUpdater
             string modsDir = opts.ModsDir;
             if (modsDir == null)
             {
-                modsDir = AppConfig.Load()?.ModsPath;
+                var cfg = AppConfig.Load();
+                modsDir = cfg?.ModsPath;
                 if (string.IsNullOrEmpty(modsDir) || !Directory.Exists(modsDir))
                 {
-                    // Erster Start (oder Ordner existiert nicht mehr): Ordner auswählen lassen
-                    using (var dlg = new FolderSelectForm(modsDir, true))
+                    // Erster Start (oder Ordner existiert nicht mehr): Ordner und Minecraft-Version auswählen lassen
+                    var newCfg = new AppConfig();
+                    using (var dlg = new FolderSelectForm(modsDir, true, cfg?.MinecraftVersion, () => LoadKnownMcVersions(opts)))
                     {
                         if (dlg.ShowDialog() != DialogResult.OK) return 0;
                         modsDir = dlg.SelectedPath;
+                        newCfg.ModsPath = modsDir;
+                        newCfg.MinecraftVersion = dlg.SelectedMinecraftVersion;
+                        newCfg.DetectedMinecraftVersion = dlg.DetectedMinecraftVersion;
                     }
-                    try { new AppConfig { ModsPath = modsDir }.Save(); }
+                    try { newCfg.Save(); }
                     catch (Exception ex)
                     {
                         MessageBox.Show("Die Einstellung konnte nicht gespeichert werden:\n" + ex.Message, "ModUpdater",

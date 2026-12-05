@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
@@ -28,6 +29,8 @@ namespace ModUpdater.UI
         private bool _running;
         private bool _userInteracted;
         private bool _closeAfterRun;
+        private string _mcVersion;
+        private List<string> _knownMcVersions = new List<string>();
         private CancellationTokenSource _cts;
 
         public int ExitCode { get; private set; }
@@ -151,7 +154,13 @@ namespace ModUpdater.UI
                     logger.Detail(ex.ToString());
                     return new UpdateResult { Errors = logger.Errors, Warnings = logger.Warnings };
                 }
-            }).ContinueWith(t => Ui(() => RunFinished(t.Result)));
+            }).ContinueWith(t => Ui(() =>
+            {
+                if (engine.MinecraftVersion != null) _mcVersion = engine.MinecraftVersion;
+                if (engine.KnownMinecraftVersions.Count > 0) _knownMcVersions = engine.KnownMinecraftVersions;
+                UpdateFolderLabel();
+                RunFinished(t.Result);
+            }));
         }
 
         private void RunFinished(UpdateResult r)
@@ -182,14 +191,26 @@ namespace ModUpdater.UI
         {
             UserInteracted();
             if (_running) return;
-            using (var dlg = new FolderSelectForm(_modsDir, false))
+            var known = _knownMcVersions;
+            var cfg = new AppConfig();
+            using (var dlg = new FolderSelectForm(_modsDir, false, _mcVersion,
+                       () => known.Count > 0 ? known : Program.LoadKnownMcVersions(_opts)))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 _modsDir = dlg.SelectedPath;
+                cfg.ModsPath = _modsDir;
+                cfg.MinecraftVersion = dlg.SelectedMinecraftVersion;
+                cfg.DetectedMinecraftVersion = dlg.DetectedMinecraftVersion;
             }
-            if (_opts.ModsDir == null)
+            _mcVersion = null;
+            if (_opts.ModsDir != null)
             {
-                try { new AppConfig { ModsPath = _modsDir }.Save(); }
+                // Ordner per --mods-dir vorgegeben: nichts speichern, gewählte Version nur für diese Sitzung
+                if (cfg.MinecraftVersion != null) _opts.MinecraftVersion = cfg.MinecraftVersion;
+            }
+            else
+            {
+                try { cfg.Save(); }
                 catch (Exception ex)
                 {
                     MessageBox.Show(this, "Die Einstellung konnte nicht gespeichert werden:\n" + ex.Message, "ModUpdater",
@@ -272,7 +293,7 @@ namespace ModUpdater.UI
 
         private void UpdateFolderLabel()
         {
-            _folderLabel.Text = "Mod-Ordner: " + _modsDir + (_opts.DryRun ? "   (Testlauf – es wird nichts verändert)" : "");
+            _folderLabel.Text = "Mod-Ordner: " + _modsDir + (_mcVersion != null ? "   ·   Minecraft " + _mcVersion : "") + (_opts.DryRun ? "   (Testlauf – es wird nichts verändert)" : "");
         }
 
         private void Ui(Action a)
