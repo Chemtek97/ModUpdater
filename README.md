@@ -63,7 +63,7 @@ die installierte Datei bleibt dann unverändert.
   „Bitte Minecraft schließen und erneut starten“ und lässt die alte Datei unverändert.
 - **Es werden nur die Mods aus der Liste unten angefasst.** Alle anderen Mods in deinem Ordner bleiben genau so, wie sie sind.
   Deaktivierte Mods (`*.disabled`) werden nie verändert.
-- **Fabric API** wird installiert, wenn sie fehlt, oder ersetzt, wenn deine Version **älter** ist. Hast du schon eine neuere Version, bleibt sie.
+- **Fabric API** wird nur installiert, wenn sie fehlt; Aktualisierung über den Launcher (neue Fabric-API-Versionen können andere Mods brechen, z. B. ExploitPreventer 1.2.1 mit Fabric API 0.168.0).
 - **MaLiLib** wird nur installiert, wenn es fehlt; Aktualisierung über den Launcher (zusammen mit Litematica, MiniHUD, Tweakeroo usw.).
 - Wenn von einer der eigenen Mods mehrere Versionen nebeneinander liegen (z. B. `guikit-1.0.2.jar` und `guikit-1.0.3.jar`),
   räumt der ModUpdater die alten automatisch weg.

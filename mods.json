@@ -7,7 +7,7 @@
     { "id": "guikit",        "name": "GuiKit",               "source": "github" },
     { "id": "semi",          "name": "SEMI (Chemtek97 fork)", "source": "github" },
     { "id": "smarttrading",  "name": "Smart Trading",        "source": "github" },
-    { "id": "fabric-api",    "name": "Fabric API",           "source": "modrinth", "project": "fabric-api", "policy": "ifMissingOrOlder" },
+    { "id": "fabric-api",    "name": "Fabric API",           "source": "modrinth", "project": "fabric-api", "policy": "ifMissing"        },
     { "id": "malilib",       "name": "MaLiLib",              "source": "modrinth", "project": "malilib",    "policy": "ifMissing"        }
   ]
 }
